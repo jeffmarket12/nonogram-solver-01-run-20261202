@@ -30,6 +30,15 @@ class Solver {
   cols: number[][];
   workLimit: number;
   workDone: number = 0;
+  
+  fwd: Uint8Array;
+  bwd: Uint8Array;
+  canEmpty: Uint8Array;
+  fillMark: Int32Array;
+  line: Uint8Array;
+  emptyBefore: Int32Array;
+  filledBefore: Int32Array;
+  maxL: number;
 
   constructor(puzzle: Puzzle, workLimit: number) {
     this.width = puzzle.width;
@@ -38,6 +47,16 @@ class Solver {
     this.cols = puzzle.cols;
     this.grid = new Uint8Array(this.width * this.height);
     this.workLimit = workLimit;
+    this.maxL = Math.max(this.width, this.height);
+    const maxK = Math.max(...this.rows.map(r => r.length), ...this.cols.map(c => c.length));
+    
+    this.fwd = new Uint8Array((maxK + 1) * (this.maxL + 1));
+    this.bwd = new Uint8Array((maxK + 1) * (this.maxL + 2));
+    this.canEmpty = new Uint8Array(this.maxL);
+    this.fillMark = new Int32Array(this.maxL + 1);
+    this.line = new Uint8Array(this.maxL);
+    this.emptyBefore = new Int32Array(this.maxL + 1);
+    this.filledBefore = new Int32Array(this.maxL + 1);
   }
 
   get(x: number, y: number): number { return this.grid[y * this.width + x]; }
@@ -80,64 +99,64 @@ class Solver {
     const L = isRow ? this.width : this.height;
     const clue = isRow ? this.rows[idx] : this.cols[idx];
     const k = clue.length;
-    const line = new Uint8Array(L);
     let unknownCount = 0;
     for (let i = 0; i < L; i++) {
-      line[i] = isRow ? this.get(i, idx) : this.get(idx, i);
-      if (line[i] === UNKNOWN) unknownCount++;
+      this.line[i] = isRow ? this.get(i, idx) : this.get(idx, i);
+      if (this.line[i] === UNKNOWN) unknownCount++;
     }
 
-    const emptyBefore = new Int32Array(L + 1);
-    const filledBefore = new Int32Array(L + 1);
+    this.emptyBefore[0] = 0;
+    this.filledBefore[0] = 0;
     for (let i = 0; i < L; i++) {
-      emptyBefore[i + 1] = emptyBefore[i] + (line[i] === EMPTY ? 1 : 0);
-      filledBefore[i + 1] = filledBefore[i] + (line[i] === FILLED ? 1 : 0);
+      this.emptyBefore[i + 1] = this.emptyBefore[i] + (this.line[i] === EMPTY ? 1 : 0);
+      this.filledBefore[i + 1] = this.filledBefore[i] + (this.line[i] === FILLED ? 1 : 0);
     }
-    const noEmpty = (a: number, b: number) => emptyBefore[b] - emptyBefore[a] === 0;
-    const noFilled = (a: number, b: number) => filledBefore[b] - filledBefore[a] === 0;
+    const noEmpty = (a: number, b: number) => this.emptyBefore[b] - this.emptyBefore[a] === 0;
+    const noFilled = (a: number, b: number) => this.filledBefore[b] - this.filledBefore[a] === 0;
 
     const W1 = L + 1;
-    const fwd = new Uint8Array((k + 1) * W1);
-    for (let i = 0; i <= L; i++) fwd[i] = noFilled(0, i) ? 1 : 0;
+    for (let i = 0; i <= L; i++) this.fwd[i] = noFilled(0, i) ? 1 : 0;
     for (let j = 1; j <= k; j++) {
       const len = clue[j - 1];
-      for (let i = 1; i <= L; i++) {
-        let ok = fwd[j * W1 + i - 1] === 1 && line[i - 1] !== FILLED;
-        const s = i - len;
-        if (!ok && s >= 0 && noEmpty(s, i)) {
-          if (j === 1) ok = fwd[s] === 1;
-          else ok = s >= 1 && line[s - 1] !== FILLED && fwd[(j - 1) * W1 + s - 1] === 1;
+      for (let i = 0; i <= L; i++) {
+        let ok = false;
+        if (i > 0) {
+          ok = this.fwd[j * W1 + i - 1] === 1 && this.line[i - 1] !== FILLED;
+          const s = i - len;
+          if (!ok && s >= 0 && noEmpty(s, i)) {
+            if (j === 1) ok = this.fwd[s] === 1;
+            else ok = s >= 1 && this.line[s - 1] !== FILLED && this.fwd[(j - 1) * W1 + s - 1] === 1;
+          }
         }
-        fwd[j * W1 + i] = ok ? 1 : 0;
+        this.fwd[j * W1 + i] = ok ? 1 : 0;
       }
     }
-    if (fwd[k * W1 + L] !== 1) return false;
+    if (this.fwd[k * W1 + L] !== 1) return false;
 
     const W2 = L + 2;
-    const bwd = new Uint8Array((k + 1) * W2);
-    for (let i = 0; i <= L; i++) bwd[k * W2 + i] = noFilled(i, L) ? 1 : 0;
+    for (let i = 0; i <= L; i++) this.bwd[k * W2 + i] = noFilled(i, L) ? 1 : 0;
     for (let j = k - 1; j >= 0; j--) {
       const len = clue[j];
       for (let i = L - 1; i >= 0; i--) {
-        let ok = line[i] !== FILLED && bwd[j * W2 + i + 1] === 1;
+        let ok = this.line[i] !== FILLED && this.bwd[j * W2 + i + 1] === 1;
         const e = i + len;
         if (!ok && e <= L && noEmpty(i, e)) {
-          if (j === k - 1) ok = bwd[k * W2 + e] === 1;
-          else ok = e < L && line[e] !== FILLED && bwd[(j + 1) * W2 + e + 1] === 1;
+          if (j === k - 1) ok = this.bwd[k * W2 + e] === 1;
+          else ok = e < L && this.line[e] !== FILLED && this.bwd[(j + 1) * W2 + e + 1] === 1;
         }
-        bwd[j * W2 + i] = ok ? 1 : 0;
+        this.bwd[j * W2 + i] = ok ? 1 : 0;
       }
     }
 
     if (unknownCount === 0) return true;
 
-    const canEmpty = new Uint8Array(L);
-    const fillMark = new Int32Array(L + 1);
+    this.canEmpty.fill(0, 0, L);
+    this.fillMark.fill(0, 0, L + 1);
     for (let c = 0; c < L; c++) {
-      if (line[c] === FILLED) continue;
+      if (this.line[c] === FILLED) continue;
       for (let j = 0; j <= k; j++) {
-        if (fwd[j * W1 + c] === 1 && bwd[j * W2 + c + 1] === 1) {
-          canEmpty[c] = 1;
+        if (this.fwd[j * W1 + c] === 1 && this.bwd[j * W2 + c + 1] === 1) {
+          this.canEmpty[c] = 1;
           break;
         }
       }
@@ -146,23 +165,23 @@ class Solver {
       const len = clue[j];
       for (let s = 0; s + len <= L; s++) {
         if (!noEmpty(s, s + len)) continue;
-        const left = j === 0 ? fwd[s] === 1 : s >= 1 && line[s - 1] !== FILLED && fwd[j * W1 + s - 1] === 1;
+        const left = j === 0 ? this.fwd[s] === 1 : s >= 1 && this.line[s - 1] !== FILLED && this.fwd[j * W1 + s - 1] === 1;
         if (!left) continue;
         const e = s + len;
-        const right = j === k - 1 ? bwd[k * W2 + e] === 1 : e < L && line[e] !== FILLED && bwd[(j + 1) * W2 + e + 1] === 1;
+        const right = j === k - 1 ? this.bwd[k * W2 + e] === 1 : e < L && this.line[e] !== FILLED && this.bwd[(j + 1) * W2 + e + 1] === 1;
         if (!right) continue;
-        fillMark[s]++;
-        fillMark[e]--;
+        this.fillMark[s]++;
+        this.fillMark[e]--;
       }
     }
 
     let run = 0;
     for (let c = 0; c < L; c++) {
-      run += fillMark[c];
+      run += this.fillMark[c];
       const f = run > 0;
-      const e = canEmpty[c] === 1;
+      const e = this.canEmpty[c] === 1;
       if (!f && !e) return false;
-      if (line[c] === UNKNOWN) {
+      if (this.line[c] === UNKNOWN) {
         if (f && !e) {
           if (isRow) this.set(c, idx, FILLED); else this.set(idx, c, FILLED);
           otherDirty[c] = 1;
@@ -177,87 +196,35 @@ class Solver {
 
   search(): boolean {
     if (this.workDone >= this.workLimit) return false;
-    const cell = this.pickCell();
-    if (!cell) return true;
-    const [x, y] = cell;
-
-    // Probing: try both values. If one leads to contradiction, fix the other.
+    // Simple propagation based search
+    if (!this.grid.includes(UNKNOWN)) return true;
+    const [x, y] = this.pickCell();
     const saved = new Uint8Array(this.grid);
     
-    // Try FILLED
+    // Try both
     this.set(x, y, FILLED);
-    let dirtyRows = new Uint8Array(this.height);
-    let dirtyCols = new Uint8Array(this.width);
-    dirtyRows[y] = 1; dirtyCols[x] = 1;
-    const okFilled = this.propagate(dirtyRows, dirtyCols);
-    const gridFilled = new Uint8Array(this.grid);
-
+    const dr = new Uint8Array(this.height); dr[y]=1;
+    const dc = new Uint8Array(this.width); dc[x]=1;
+    if (this.propagate(dr, dc) && this.search()) return true;
+    
     this.grid.set(saved);
-    // Try EMPTY
     this.set(x, y, EMPTY);
-    dirtyRows = new Uint8Array(this.height);
-    dirtyCols = new Uint8Array(this.width);
-    dirtyRows[y] = 1; dirtyCols[x] = 1;
-    const okEmpty = this.propagate(dirtyRows, dirtyCols);
-    const gridEmpty = new Uint8Array(this.grid);
-
-    this.grid.set(saved);
-
-    if (!okFilled && !okEmpty) return false;
-    if (!okFilled) {
-      this.set(x, y, EMPTY);
-      dirtyRows = new Uint8Array(this.height);
-      dirtyCols = new Uint8Array(this.width);
-      dirtyRows[y] = 1; dirtyCols[x] = 1;
-      return this.propagate(dirtyRows, dirtyCols) && (this.grid.includes(UNKNOWN) ? this.search() : true);
-    }
-    if (!okEmpty) {
-      this.set(x, y, FILLED);
-      dirtyRows = new Uint8Array(this.height);
-      dirtyCols = new Uint8Array(this.width);
-      dirtyRows[y] = 1; dirtyCols[x] = 1;
-      return this.propagate(dirtyRows, dirtyCols) && (this.grid.includes(UNKNOWN) ? this.search() : true);
-    }
-
-    // Branching: try FILLED first
-    this.grid.set(gridFilled);
-    if (!this.grid.includes(UNKNOWN) || this.search()) return true;
-
-    // Then EMPTY
-    this.grid.set(saved);
-    this.grid.set(gridEmpty);
-    if (!this.grid.includes(UNKNOWN) || this.search()) return true;
-
+    dr.fill(0); dr[y]=1; dc.fill(0); dc[x]=1;
+    if (this.propagate(dr, dc) && this.search()) return true;
+    
     this.grid.set(saved);
     return false;
   }
 
-  pickCell(): [number, number] | null {
-    const rowUnknown = new Int32Array(this.height);
-    const colUnknown = new Int32Array(this.width);
+  pickCell(): [number, number] {
+    let bx = -1, by = -1, min = Infinity;
     for (let y = 0; y < this.height; y++) {
-      for (let x = 0; x < this.width; x++) {
-        if (this.get(x, y) === UNKNOWN) {
-          rowUnknown[y]++;
-          colUnknown[x]++;
-        }
-      }
+      let c = 0;
+      for (let x = 0; x < this.width; x++) if (this.get(x, y) === UNKNOWN) c++;
+      if (c > 0 && c < min) { min = c; by = y; }
     }
-    let bestX = -1, bestY = -1, minScore = Infinity;
-    for (let y = 0; y < this.height; y++) {
-      if (rowUnknown[y] === 0) continue;
-      for (let x = 0; x < this.width; x++) {
-        if (this.get(x, y) === UNKNOWN) {
-          const score = rowUnknown[y] + colUnknown[x];
-          if (score < minScore) {
-            minScore = score;
-            bestX = x;
-            bestY = y;
-          }
-        }
-      }
-    }
-    return bestX === -1 ? null : [bestX, bestY];
+    for (let x = 0; x < this.width; x++) if (this.get(x, by) === UNKNOWN) return [x, by];
+    return [0, 0];
   }
 
   getSolution(): string {
@@ -275,10 +242,8 @@ function main() {
   const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
   const ids = readdirSync(I).sort();
   const puzzles = ids.map(id => parsePuzzle(id, readFileSync(join(I, id, 'puzzle.txt'), 'utf8')));
-  const TOTAL_WORK = 40000000;
-  const totalArea = puzzles.reduce((sum, p) => sum + p.width * p.height, 0);
   for (const p of puzzles) {
-    const solver = new Solver(p, Math.max(5000000, Math.floor(TOTAL_WORK * (p.width * p.height) / totalArea)));
+    const solver = new Solver(p, 200000);
     solver.solve();
     mkdirSync(join(O, p.id), { recursive: true });
     writeFileSync(join(O, p.id, 'solution.txt'), solver.getSolution());
